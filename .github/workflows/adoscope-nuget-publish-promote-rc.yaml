@@ -59,7 +59,7 @@ jobs:
 
   tag-commit:
     name: Tag Commit
-    needs: build-package
+    needs: [extract-commit-hash, build-package]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -70,17 +70,20 @@ jobs:
       - name: Tag Commit Hash
         env:
           NEW_PACKAGE_VERSION: ${{ github.event.inputs.new_package_version }}
-          MY_PAT: ${{ secrets.REPO_ACCESS_TOKEN }}
           COMMIT_HASH: ${{ needs.extract-commit-hash.outputs.commit_hash }}
         run: |
-          git config user.name 'github-actions'
-          git config user.email 'github-actions@github.com'
-          git checkout $env:COMMIT_HASH
-          git tag $env:NEW_PACKAGE_VERSION
-          git push origin refs/tags/$env:NEW_PACKAGE_VERSION
-          $repoUrl = "${{ github.server_url }}/${{ github.repository }}".TrimStart('https://')
-          git push "https://github-actions:${env:MY_PAT}@$repoUrl" refs/tags/$env:NEW_PACKAGE_VERSION
-        shell: pwsh
+          set -euo pipefail
+          commit=$(git rev-parse --verify "${COMMIT_HASH}^{commit}")
+          ref="refs/tags/$NEW_PACKAGE_VERSION"
+          if git show-ref --verify --quiet "$ref"; then
+            if [[ "$(git rev-parse "${ref}^{commit}")" != "$commit" ]]; then
+              echo "::error::Tag $NEW_PACKAGE_VERSION already points to another commit."
+              exit 1
+            fi
+          else
+            git push origin "$commit:$ref"
+          fi
+        shell: bash
 
   publish:
     needs: tag-commit
@@ -165,7 +168,7 @@ jobs:
             --repo "${{ github.repository }}" \
             --title "$NEW_PACKAGE_VERSION" \
             --prerelease \
-            --target "${{ needs.extract-commit-hash.outputs.commit_hash }}" \
+            --verify-tag \
             --notes-file "$RELEASE_NOTES_FILE"
         fi
 
