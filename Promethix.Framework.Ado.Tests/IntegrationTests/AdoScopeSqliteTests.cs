@@ -1,6 +1,7 @@
 ﻿using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.VisualStudio.TestPlatform.Utilities;
+using Promethix.Framework.Ado.Enums;
 using Promethix.Framework.Ado.Exceptions;
 using Promethix.Framework.Ado.Interfaces;
 using Promethix.Framework.Ado.Tests.DependencyInjection;
@@ -20,17 +21,101 @@ namespace Promethix.Framework.Ado.Tests.IntegrationTests
 
         private readonly IAdoScopeFactory adoScopeFactory;
 
+        private readonly IAmbientAdoContextLocator locator;
+
         public AdoScopeSqliteTests()
         {
             var services = new ServiceCollection();
             services.AddIntegrationDependencyInjectionHybridExample();
             var container = services.BuildServiceProvider();
 
+            locator = container.GetRequiredService<IAmbientAdoContextLocator>();
             simpleTestRepository = container.GetService<ISimpleTestRepository>() ?? throw new InvalidOperationException("Could not create test repository");
             multiTestRepository = container.GetService<IMultiTestRepository>() ?? throw new InvalidOperationException("Could not create test repository");
             adoScopeFactory = container.GetService<IAdoScopeFactory>() ?? throw new InvalidOperationException("Could not create ado scope factory");
 
             SqliteTestPreparation.CreateSqliteSchema();
+        }
+
+        [TestCategory("IntegrationTestsOnCI"), TestMethod]
+        public void SequentialDeclarationsKeepFirstCommitWhenSecondRollsBack()
+        {
+            var committed = new TestEntity { Name = Guid.NewGuid().ToString(), Description = "First", Quantity = 1 };
+            var rolledBack = new TestEntity { Name = Guid.NewGuid().ToString(), Description = "Second", Quantity = 1 };
+            {
+                using var first = adoScopeFactory.Create();
+                simpleTestRepository.Add(committed);
+                var firstTransaction = locator.GetContext<SqliteContextExample1>().Transaction;
+                first.Complete();
+
+                using var second = adoScopeFactory.Create();
+                simpleTestRepository.Add(rolledBack);
+                var secondContext = locator.GetContext<SqliteContextExample1>();
+                Assert.AreNotSame(firstTransaction, secondContext.Transaction);
+                Assert.AreSame(secondContext.Connection, secondContext.Transaction.Connection);
+            }
+
+            using var verify = adoScopeFactory.Create();
+            Assert.IsNotNull(simpleTestRepository.GetEntityByName(committed.Name));
+            Assert.IsNull(simpleTestRepository.GetEntityByName(rolledBack.Name));
+        }
+
+        [TestCategory("IntegrationTestsOnCI"), TestMethod]
+        public void DisposingCompletedPredecessorPreservesAmbientReplacement()
+        {
+            using var predecessor = adoScopeFactory.Create();
+            predecessor.Complete();
+            using (var replacement = adoScopeFactory.Create())
+            {
+                var entity = new TestEntity { Name = Guid.NewGuid().ToString(), Description = "Replacement", Quantity = 1 };
+                simpleTestRepository.Add(entity);
+                predecessor.Dispose();
+                Assert.IsNotNull(simpleTestRepository.GetEntityByName(entity.Name));
+            }
+
+            Assert.ThrowsException<MissingAdoScopeException>(() => simpleTestRepository.GetEntityCount());
+        }
+
+        [TestCategory("IntegrationTestsOnCI"), TestMethod]
+        public void CompletedChildStillJoinsOwnerAndItsWritesRollBack()
+        {
+            var entity = new TestEntity { Name = Guid.NewGuid().ToString(), Description = "Nested", Quantity = 1 };
+            using (var outer = adoScopeFactory.Create())
+            {
+                var ownerContext = locator.GetContext<SqliteContextExample1>();
+                var connection = ownerContext.Connection;
+                var transaction = ownerContext.Transaction;
+                Assert.AreSame(connection, transaction.Connection);
+
+                using var inner = adoScopeFactory.Create();
+                Assert.AreSame(transaction, locator.GetContext<SqliteContextExample1>().Transaction);
+                simpleTestRepository.Add(entity);
+                inner.Complete();
+
+                using var descendant = adoScopeFactory.Create();
+                Assert.AreSame(transaction, locator.GetContext<SqliteContextExample1>().Transaction);
+                Assert.IsNotNull(simpleTestRepository.GetEntityByName(entity.Name));
+                descendant.Complete();
+            }
+
+            using var verify = adoScopeFactory.Create();
+            Assert.IsNull(simpleTestRepository.GetEntityByName(entity.Name));
+        }
+
+        [TestCategory("IntegrationTestsOnCI"), TestMethod]
+        public void DisposingReplacementRestoresActiveAncestor()
+        {
+            using var outer = adoScopeFactory.Create();
+            var entity = new TestEntity { Name = Guid.NewGuid().ToString(), Description = "Outer", Quantity = 1 };
+            simpleTestRepository.Add(entity);
+            using var predecessor = adoScopeFactory.Create(AdoScopeOption.ForceCreateNew);
+            predecessor.Complete();
+            using (var replacement = adoScopeFactory.Create())
+            {
+                replacement.Complete();
+            }
+
+            Assert.IsNotNull(simpleTestRepository.GetEntityByName(entity.Name));
         }
 
         [TestCategory("IntegrationTestsOnCI"), TestMethod]

@@ -8,6 +8,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
+using System.Transactions;
 
 namespace Promethix.Framework.Ado.Tests.IntegrationTests
 {
@@ -28,6 +29,34 @@ namespace Promethix.Framework.Ado.Tests.IntegrationTests
             adoScopeFactory = container.GetService<IAdoScopeFactory>() ?? throw new InvalidOperationException("Could not create ado scope factory");
 
             SqliteTestPreparation.CreateSqliteSchema();
+        }
+
+        [TestCategory("IntegrationTestsOnCI"), TestMethod]
+        public void DistributedScopesShareActiveTransactionAndStartFreshAfterCompletion()
+        {
+            using var first = adoScopeFactory.Create();
+            var firstTransaction = Transaction.Current;
+            Assert.IsNotNull(firstTransaction);
+            var firstId = firstTransaction.TransactionInformation.LocalIdentifier;
+            var entity = new TestEntity { Name = Guid.NewGuid().ToString(), Description = "Distributed", Quantity = 1 };
+
+            using (var child = adoScopeFactory.Create())
+            {
+                Assert.AreEqual(firstId, Transaction.Current?.TransactionInformation.LocalIdentifier);
+                simpleTestRepository.Add(entity);
+                child.Complete();
+            }
+
+            Assert.AreEqual(TransactionStatus.Active, firstTransaction.TransactionInformation.Status);
+            first.Complete();
+
+            using var second = adoScopeFactory.Create();
+            var secondTransaction = Transaction.Current;
+            Assert.IsNotNull(secondTransaction);
+            Assert.AreNotEqual(firstId, secondTransaction.TransactionInformation.LocalIdentifier);
+            Assert.AreEqual(TransactionStatus.Active, secondTransaction.TransactionInformation.Status);
+            Assert.IsNotNull(simpleTestRepository.GetEntityByName(entity.Name));
+            second.Complete();
         }
 
         [TestCategory("IntegrationTestsOnCI"), TestMethod]

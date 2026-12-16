@@ -27,7 +27,9 @@ namespace Promethix.Framework.Ado.Implementation
 
         private static readonly AsyncLocal<InstanceIdentifier> ambientDbContextScopeKey = new();
 
-        private readonly bool nested;
+        private readonly AdoScope groupOwner;
+
+        private bool CanJoin => !disposed && !groupOwner.completed && !groupOwner.disposed;
 
         [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE0028:Simplify collection initialization", Justification = "Not construtable with []")]
         private static readonly ConditionalWeakTable<InstanceIdentifier, AdoScope> adoScopeInstances = new();
@@ -63,14 +65,14 @@ namespace Promethix.Framework.Ado.Implementation
 
             parentScope = GetAmbientScope();
 
-            if (parentScope != null && AdoScopeOptions.JoinOption == AdoScopeOption.JoinExisting)
+            if (parentScope?.CanJoin == true && AdoScopeOptions.JoinOption == AdoScopeOption.JoinExisting)
             {
-                nested = true;
+                groupOwner = parentScope.groupOwner;
                 AdoContexts = parentScope.AdoContexts;
             }
             else
             {
-                nested = false;
+                groupOwner = this;
                 AdoContexts = adoContextGroupFactory?.CreateContextGroup(adoScopeOverrideOptions.AdoScopeOptions);
             }
 
@@ -89,7 +91,7 @@ namespace Promethix.Framework.Ado.Implementation
                 throw new InvalidOperationException("You cannot call Complete() more than once on an AdoScope. Are you missing a 'using' statement?");
             }
 
-            if (!nested)
+            if (groupOwner == this)
             {
                 CommitInternal();
             }
@@ -170,7 +172,7 @@ namespace Promethix.Framework.Ado.Implementation
             {
                 if (disposing)
                 {
-                    if (!nested)
+                    if (groupOwner == this)
                     {
                         if (!completed)
                         {
@@ -180,25 +182,24 @@ namespace Promethix.Framework.Ado.Implementation
                         AdoContexts.Dispose();
                     }
 
-                    AdoScope currentAmbientScope = GetAmbientScope();
-
-                    if (currentAmbientScope != this)
+                    if (GetAmbientScope() == this)
                     {
-                        System.Diagnostics.Debug.WriteLine("Programming error detected. The AdoScope instance being disposed is not the current ambient scope. This most likely means that this AdoScope instance wasn't disposed of properly. AdoScope instance must always be disposed. Review the code for any AdoScope instance used outside of a 'using' block and fix it so that all AdoScope instances are disposed of.");
+                        RemoveAmbientScope();
+
+                        var previous = parentScope;
+                        while (previous != null && !previous.CanJoin)
+                        {
+                            previous = previous.parentScope;
+                        }
+
+                        if (previous != null)
+                        {
+                            SetAmbientScope(previous);
+                        }
                     }
-
-                    RemoveAmbientScope();
-
-                    if (parentScope != null)
+                    else
                     {
-                        if (parentScope.disposed)
-                        {
-                            System.Diagnostics.Debug.WriteLine("Programming error detected. The parent AdoScope instance is already disposed. This most likely means that this AdoScope instance wasn't disposed of properly. AdoScope instance must always be disposed. Review the code for any AdoScope instance used outside of a 'using' block and fix it so that all AdoScope instances are disposed of.");
-                        }
-                        else
-                        {
-                            SetAmbientScope(parentScope);
-                        }
+                        _ = adoScopeInstances.Remove(instanceIdentifier);
                     }
                 }
 

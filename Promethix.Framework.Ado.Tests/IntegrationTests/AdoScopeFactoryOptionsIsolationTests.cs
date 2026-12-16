@@ -1,3 +1,4 @@
+﻿using Dapper;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
 using Promethix.Framework.Ado.Enums;
@@ -30,13 +31,47 @@ namespace Promethix.Framework.Ado.Tests.IntegrationTests
                     .AddAdoContext<NonTransactionalSqliteContext>(options => options
                         .WithNamedContext(nameof(NonTransactionalSqliteContext))
                         .WithProviderName("Microsoft.Data.Sqlite")
-                        .WithConnectionString("Data Source=options-isolation.db")
+                        .WithConnectionString($"Data Source={Guid.NewGuid():N};Mode=Memory;Cache=Shared;Pooling=False")
                         .WithExecutionOption(AdoContextExecutionOption.NonTransactional))
                     .Build());
 
             ServiceProvider container = services.BuildServiceProvider();
             adoScopeFactory = container.GetRequiredService<IAdoScopeFactory>();
             ambientAdoContextLocator = container.GetRequiredService<IAmbientAdoContextLocator>();
+        }
+
+        [TestCategory("IntegrationTestsOnCI"), TestMethod]
+        public void NonTransactionalScopesShareActiveConnectionAndAutocommitAcrossSequentialScopes()
+        {
+            using var first = adoScopeFactory.Create();
+            var firstContext = ambientAdoContextLocator.GetContext<NonTransactionalSqliteContext>();
+            var firstConnection = firstContext.Connection;
+            Assert.IsNull(firstContext.Transaction);
+            firstConnection.Execute("CREATE TABLE Entries (Value INTEGER)");
+
+            using (var child = adoScopeFactory.Create())
+            {
+                var childContext = ambientAdoContextLocator.GetContext<NonTransactionalSqliteContext>();
+                Assert.AreSame(firstConnection, childContext.Connection);
+                Assert.IsNull(childContext.Transaction);
+                childContext.Connection.Execute("INSERT INTO Entries VALUES (1)");
+                child.Complete();
+            }
+
+            using var observer = new SqliteConnection(firstConnection.ConnectionString);
+            observer.Open();
+            Assert.AreEqual(1, observer.ExecuteScalar<int>("SELECT COUNT(*) FROM Entries"));
+            first.Complete();
+
+            using (var second = adoScopeFactory.Create())
+            {
+                var secondContext = ambientAdoContextLocator.GetContext<NonTransactionalSqliteContext>();
+                Assert.AreNotSame(firstConnection, secondContext.Connection);
+                Assert.IsNull(secondContext.Transaction);
+                secondContext.Connection.Execute("INSERT INTO Entries VALUES (2)");
+            }
+
+            Assert.AreEqual(2, observer.ExecuteScalar<int>("SELECT COUNT(*) FROM Entries"));
         }
 
         [TestMethod]

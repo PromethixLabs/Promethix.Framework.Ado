@@ -14,9 +14,9 @@ namespace Promethix.Framework.Ado.Interfaces
         /// <summary>
         /// Creates a new AdoScope.
         /// 
-        /// By default, the new scope will join any existing ambient scope. This is the recommended option.
+        /// By default, the new scope joins the ambient context group while its owning scope is active.
         /// This ensures the same ADO connection and/or transaction is used by all service methods within the scope
-        /// of a business transaction.
+        /// of a business transaction. After the owner completes, Create() starts a fresh group.
         /// 
         /// NOTE: Whether the ADO connection is transactional is determined by the AdoContext configuration. Unlike
         /// DbContextScope and EF, if transactional then the transaction will be opened for the duration of the scope.
