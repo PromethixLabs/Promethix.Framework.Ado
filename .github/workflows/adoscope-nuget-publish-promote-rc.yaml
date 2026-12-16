@@ -29,21 +29,22 @@ jobs:
     outputs:
       commit_hash: ${{ steps.set_commit_hash.outputs.commit_hash }}
     steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       - name: Extract Commit Hash
         id: set_commit_hash
         env:
           PACKAGE_VERSION: ${{ github.event.inputs.package_version }}
         run: |
-          $pattern = '-alpha\.([0-9a-f]{7,40})$'
-          if ($env:PACKAGE_VERSION -match $pattern) {
-            $commitHash = $Matches[1]
-            echo "commit_hash=$commitHash" >> $GITHUB_ENV
-            echo "commit_hash=$commitHash" >> $GITHUB_OUTPUT
-          } else {
-            Write-Error "Commit hash not found in alpha package version."
+          set -euo pipefail
+          if [[ ! "$PACKAGE_VERSION" =~ -alpha\.([0-9a-f]{7,40})$ ]]; then
+            echo "::error::Commit hash not found in alpha package version."
             exit 1
-          }
-        shell: pwsh
+          fi
+          commit=$(git rev-parse --verify "${BASH_REMATCH[1]}^{commit}")
+          echo "commit_hash=$commit" >> "$GITHUB_OUTPUT"
+        shell: bash
 
   build-package:
     name: Build
